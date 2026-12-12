@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import base64
+import datetime
+import io
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from PIL import Image, ImageDraw
+from pydantic import BaseModel
+
+BASE_DIR = pathlib.Path("/Users/evanbeechem/Projects/arthur-mac-gui")
+AUDIT_LOG = BASE_DIR / "audit.log"
+PAUSE_FILE = BASE_DIR / "GUI_PAUSED"
+CLICLICK = "/opt/homebrew/bin/cliclick"
+OMNIROUTE_URL = "http://10.1.24.20:20128/v1/chat/completions"
+OMNIROUTE_KEY = "sk-1255b1ff4-9fd38ec05a61c7238fa7a5b4c504a6f6"
+
+PROTECTED_APPS = {"keychain access", "passwords", "1password", "bitwarden", "system settings", "system preferences"}
+
+app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version="1.0.0")
+
+
+def _audit(action: str, detail: str) -> None:
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with open(AUDIT_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {action} | {detail}\n")
+    except Exception:
+        pass
+
+
+def _frontmost_app() -> str:
+    """Fast, zero-TCC-dialog lookup of frontmost macOS app via lsappinfo."""
+    try:
+        r = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and r.stdout.strip():
+            asn = r.stdout.strip()
+            r2 = subprocess.run(
+                ["/usr/bin/lsappinfo", "info", "-only", "name", asn],
+                capture_output=True, text=True, timeout=2,
+            )
+            if "=" in r2.stdout:
+                return r2.stdout.split("=", 1)[1].strip().strip('"')
+    except Exception:
+        pass
+    return ""
+
+
+def _screen_logical_size(display: int = 1) -> tuple[int, int]:
+    """Return macOS logical point dimensions for the requested display."""
+    try:
+        r = subprocess.run(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            data = json.loads(r.stdout)
+            displays = []
+            for gpu in data.get("SPDisplaysDataType", []):
+                for ndrv in gpu.get("spdisplays_ndrvs", []):
+                    # Prefer UI Looks like (logical points) over raw Retina pixels
+                    res_str = ndrv.get("_spdisplays_resolution") or ndrv.get("_spdisplays_pixels") or ""
+                    nums = [int(x) for x in __import__("re").findall(r"\d+", res_str)]
+                    if len(nums) >= 2:
+                        displays.append((nums[0], nums[1]))
+            if displays:
+                idx = max(0, min(len(displays) - 1, display - 1))
+                return displays[idx]
+    except Exception:
+        pass
+    return (1920, 1080)
+
+
+def _check_input_allowed(force: bool = False) -> None:
+    if PAUSE_FILE.exists():
+        raise HTTPException(status_code=423, detail="Mac GUI control is paused (GUI_PAUSED flag active).")
+    if not force:
+        front = _frontmost_app()
+        if front.lower() in PROTECTED_APPS:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Blocked input while protected app '{front}' is focused. Ask Evan first.",
+            )
+
+
+def _capture_screen_pil(max_width: int = 1280, grid: bool = False, display: int = 1) -> tuple[Image.Image, int, int]:
+    """Capture a specific display (default 1 = Main Display) via macOS screencapture."""
+    log_w, log_h = _screen_logical_size(display)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_path = tf.name
+    try:
+        r = subprocess.run(
+            ["/usr/sbin/screencapture", "-x", "-D", str(display), "-t", "png", tmp_path],
+            capture_output=True, text=True, timeout=8,
+        )
+        if r.returncode != 0 or not os.path.exists(tmp_path) or os.path.getsize(tmp_path) < 500:
+            raise RuntimeError(
+                f"Screen Recording permission needed for ArthurMacGUI.app ({r.stderr.strip() or 'empty capture'})"
+            )
+        img = Image.open(tmp_path).convert("RGB")
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+    if max_width and img.width > max_width:
+        ratio = max_width / float(img.width)
+        img = img.resize((max_width, int(img.height * ratio)), Image.LANCZOS)
+
+    if grid:
+        draw = ImageDraw.Draw(img)
+        w, h = img.size
+        # Clear 200px major + 100px minor coordinate grid labeled on BOTH top/bottom and left/right edges
+        for gx in range(100, log_w, 100):
+            px = int(gx * w / log_w)
+            is_major = (gx % 200 == 0)
+            col = (255, 65, 110) if is_major else (160, 70, 95)
+            draw.line([(px, 0), (px, h)], fill=col, width=1)
+            if is_major:
+                draw.rectangle([px + 1, 1, px + 34, 15], fill=(10, 10, 14))
+                draw.text((px + 3, 3), str(gx), fill=(255, 230, 80))
+                draw.rectangle([px + 1, h - 16, px + 34, h - 2], fill=(10, 10, 14))
+                draw.text((px + 3, h - 14), str(gx), fill=(255, 230, 80))
+        for gy in range(100, log_h, 100):
+            py = int(gy * h / log_h)
+            is_major = (gy % 200 == 0)
+            col = (255, 65, 110) if is_major else (160, 70, 95)
+            draw.line([(0, py), (w, py)], fill=col, width=1)
+            if is_major:
+                draw.rectangle([1, py + 1, 34, py + 15], fill=(10, 10, 14))
+                draw.text((3, py + 3), str(gy), fill=(255, 230, 80))
+                draw.rectangle([w - 35, py + 1, w - 2, py + 15], fill=(10, 10, 14))
+                draw.text((w - 33, py + 3), str(gy), fill=(255, 230, 80))
+
+    return img, log_w, log_h
+
+
+@app.get("/api/health")
+def health(check_screen: bool = False) -> Dict[str, Any]:
+    log_w, log_h = _screen_logical_size()
+    front = _frontmost_app()
+    screen_ok = None
+    screen_err = ""
+    if check_screen:
+        try:
+            _capture_screen_pil(max_width=320, grid=False)
+            screen_ok = True
+        except Exception as exc:
+            screen_ok = False
+            screen_err = str(exc)[:140]
+
+    return {
+        "ok": True,
+        "service": "arthur-mac-gui",
+        "paused": PAUSE_FILE.exists(),
+        "cliclick_installed": os.path.exists(CLICLICK),
+        "screen_recording_ok": screen_ok,
+        "screen_error": screen_err,
+        "accessibility_ok": bool(front),
+        "frontmost_app": front,
+        "logical_screen": [log_w, log_h],
+    }
+
+
+@app.get("/api/screenshot")
+def screenshot(max_width: int = 1280, grid: bool = False, display: int = 1) -> Response:
+    try:
+        img, log_w, log_h = _capture_screen_pil(max_width=max_width, grid=grid, display=display)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=82)
+    _audit("SCREENSHOT", f"display={display} max_width={max_width} grid={grid} logical={log_w}x{log_h}")
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/jpeg",
+        headers={
+            "X-Screen-Width": str(log_w),
+            "X-Screen-Height": str(log_h),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+class VisionQuery(BaseModel):
+    question: str = "Describe what is currently on the Mac screen and list key clickable elements with approximate (x, y) coordinates."
+    grid: bool = True
+    display: int = 1
+
+
+@app.post("/api/vision")
+def vision_inspect(req: VisionQuery) -> Dict[str, Any]:
+    try:
+        img, log_w, log_h = _capture_screen_pil(max_width=1280, grid=req.grid, display=req.display)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=82)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    prompt = (
+        f"You are inspecting Evan's macOS desktop screen. The logical click coordinate space is {log_w}x{log_h} "
+        f"(top-left is 0,0; red grid lines mark every 200 logical pixels). "
+        f"Answer concisely and give exact logical (x, y) click coordinates when relevant.\n\nQuestion: {req.question}"
+    )
+    payload = {
+        "model": "free-homelab",
+        "temperature": 0.1,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            ],
+        }],
+    }
+    with httpx.Client(timeout=45.0) as client:
+        r = client.post(
+            OMNIROUTE_URL,
+            headers={"Authorization": f"Bearer {OMNIROUTE_KEY}", "Content-Type": "application/json"},
+            json=payload,
+        )
+        r.raise_for_status()
+        answer = r.json()["choices"][0]["message"]["content"].strip()
+
+    _audit("VISION", req.question[:120])
+    return {
+        "ok": True,
+        "frontmost_app": _frontmost_app(),
+        "logical_screen": [log_w, log_h],
+        "analysis": answer,
+    }
+
+
+@app.get("/api/windows")
+def list_windows() -> Dict[str, Any]:
+    r = subprocess.run(["/usr/bin/lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=3)
+    apps = __import__("re").findall(r'"([^"]+)"', r.stdout)
+    return {"frontmost_app": _frontmost_app(), "visible_apps": apps}
+
+
+class AppOpenReq(BaseModel):
+    app: str
+
+
+@app.post("/api/app/open")
+def open_app(req: AppOpenReq) -> Dict[str, Any]:
+    if PAUSE_FILE.exists():
+        raise HTTPException(status_code=423, detail="Mac GUI control is paused.")
+    r = subprocess.run(["open", "-a", req.app], capture_output=True, text=True, timeout=8)
+    if r.returncode != 0:
+        raise HTTPException(status_code=400, detail=r.stderr.strip() or f"Could not open {req.app}")
+    _audit("OPEN_APP", req.app)
+    return {"ok": True, "opened": req.app}
+
+
+class ClickReq(BaseModel):
+    x: int
+    y: int
+    button: str = "left"  # left | right | double
+    force: bool = False
+
+
+@app.post("/api/click")
+def click(req: ClickReq) -> Dict[str, Any]:
+    _check_input_allowed(req.force)
+    op = {"left": "c", "right": "rc", "double": "dc"}.get(req.button.lower(), "c")
+    r = subprocess.run([CLICLICK, f"{op}:{req.x},{req.y}"], capture_output=True, text=True, timeout=8)
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick failed (check Accessibility permission)")
+    _audit("CLICK", f"{req.button} ({req.x},{req.y}) app={_frontmost_app()}")
+    return {"ok": True, "action": "click", "x": req.x, "y": req.y, "button": req.button}
+
+
+class TypeReq(BaseModel):
+    text: str
+    press_enter: bool = False
+    force: bool = False
+
+
+@app.post("/api/type")
+def type_text(req: TypeReq) -> Dict[str, Any]:
+    _check_input_allowed(req.force)
+    cmd = [CLICLICK, f"t:{req.text}"]
+    if req.press_enter:
+        cmd.append("kp:return")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick type failed")
+    _audit("TYPE", f"len={len(req.text)} enter={req.press_enter} app={_frontmost_app()}")
+    return {"ok": True, "action": "type", "chars": len(req.text), "press_enter": req.press_enter}
+
+
+class HotkeyReq(BaseModel):
+    key: str
+    modifiers: List[str] = []  # cmd, shift, alt, ctrl
+    force: bool = False
+
+
+@app.post("/api/hotkey")
+def hotkey(req: HotkeyReq) -> Dict[str, Any]:
+    """Send keyboard shortcuts natively via cliclick (no System Events Automation timeout!)."""
+    _check_input_allowed(req.force)
+    mod_map = {"cmd": "cmd", "command": "cmd", "shift": "shift", "alt": "alt", "option": "alt", "ctrl": "ctrl", "control": "ctrl"}
+    mods = [mod_map[m.lower()] for m in req.modifiers if m.lower() in mod_map]
+    special_kp = {
+        "return": "return", "enter": "return", "tab": "tab", "esc": "esc", "escape": "esc",
+        "space": "space", "delete": "delete", "backspace": "delete", "fwd-delete": "fwd-delete",
+        "up": "arrow-up", "down": "arrow-down", "left": "arrow-left", "right": "arrow-right",
+    }
+    cmd = [CLICLICK]
+    if mods:
+        cmd.append("kd:" + ",".join(mods))
+    kl = req.key.lower()
+    if kl in special_kp:
+        cmd.append(f"kp:{special_kp[kl]}")
+    else:
+        cmd.append(f"t:{req.key}")
+    if mods:
+        cmd.append("ku:" + ",".join(mods))
+
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick hotkey failed")
+    _audit("HOTKEY", f"{'+'.join(mods + [req.key])} app={_frontmost_app()}")
+    return {"ok": True, "hotkey": "+".join(mods + [req.key])}
+
+
+@app.post("/api/pause")
+def pause_gui() -> Dict[str, Any]:
+    PAUSE_FILE.write_text("paused\n", encoding="utf-8")
+    _audit("PAUSE", "GUI input paused")
+    return {"ok": True, "paused": True}
+
+
+@app.post("/api/resume")
+def resume_gui() -> Dict[str, Any]:
+    PAUSE_FILE.unlink(missing_ok=True)
+    _audit("RESUME", "GUI input resumed")
+    return {"ok": True, "paused": False}

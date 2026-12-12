@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.ha_token
+*.log
+.DS_Store
+GEMINI.md
