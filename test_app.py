@@ -119,6 +119,9 @@ def test_empty_frontmost_does_not_block(client: TestClient, frontmost_app, insta
 def test_negative_coordinates_rejected(client: TestClient) -> None:
     assert client.post("/api/click", json={"x": -1, "y": 10}).status_code == 422
     assert client.post("/api/click", json={"x": 10, "y": -5}).status_code == 422
+    assert client.post("/api/click", json={"x": 100001, "y": 10}).status_code == 422
+    assert client.post("/api/click", json={"x": 10, "y": 100001}).status_code == 422
+    assert client.post("/api/click", json={"x": 10, "y": 10, "button": "invalid"}).status_code == 422
 
 
 def test_screenshot_param_validation(client: TestClient) -> None:

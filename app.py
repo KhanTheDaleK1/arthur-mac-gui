@@ -16,7 +16,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from PIL import Image, ImageDraw
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 
 BASE_DIR = pathlib.Path(os.environ.get("ARTHUR_BASE_DIR", os.getcwd()))
@@ -351,10 +351,18 @@ def _run_cliclick(cmd: List[str], timeout: int, fail_detail: str) -> subprocess.
 
 
 class ClickReq(BaseModel):
-    x: int = Field(ge=0)
-    y: int = Field(ge=0)
+    x: int = Field(ge=0, le=100000)
+    y: int = Field(ge=0, le=100000)
     button: str = "left"  # left | right | double
     force: bool = False
+
+    @field_validator("button")
+    @classmethod
+    def validate_button(cls, v: str) -> str:
+        valid_buttons = {"left", "right", "double"}
+        if v.lower() not in valid_buttons:
+            raise ValueError(f"Invalid button '{v}'. Must be one of: {', '.join(sorted(valid_buttons))}")
+        return v.lower()
 
 
 @app.post("/api/click")
