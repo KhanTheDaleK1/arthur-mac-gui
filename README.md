@@ -90,11 +90,17 @@ logged by length only).
 .venv/bin/python -m pytest test_app.py -v
 ```
 
-10 tests cover health, pause/resume gating, protected-app blocking (and the
+12 tests cover health, pause/resume gating, protected-app blocking (and the
 empty-frontmost-lookup case), coordinate/parameter validation, vision
-upstream-failure → 503, the vision success path (mocked httpx), and the
-optional `X-API-Key` gate. They never send real clicks — subprocesses are
-stubbed.
+upstream-failure → 503, the vision success path (mocked httpx), the
+optional `X-API-Key` gate, the unset-token startup warning, and the
+screen-size cache. They never send real clicks — `_run_cliclick`,
+`subprocess.run`, and httpx are stubbed per-test via fixtures (scoped
+monkeypatch, no global patching).
+
+CI (`.github/workflows/ci.yml`, `macos-latest` only because `launcher.c` is
+macOS-specific) runs `py_compile`, `gcc -Wall -Wextra` on `launcher.c`, and
+`pytest test_app.py -v`.
 
 ## Troubleshooting
 

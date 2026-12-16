@@ -4,6 +4,7 @@ import base64
 import datetime
 import io
 import json
+import logging
 import os
 import pathlib
 import re
@@ -29,6 +30,21 @@ PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords
 PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 
 API_TOKEN = os.environ.get("ARTHUR_API_TOKEN", "")
+
+logger = logging.getLogger("arthur-mac-gui")
+logger.setLevel(logging.WARNING)
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+
+if not API_TOKEN:
+    # Opt-in auth stays the default for trusted-LAN use; just make the
+    # no-token state loud so it is never silent.
+    logger.warning(
+        "ARTHUR_API_TOKEN is unset: API is unauthenticated on the LAN. "
+        "Set ARTHUR_API_TOKEN to require X-API-Key on all endpoints except /api/health."
+    )
 
 app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version="1.0.0")
 
@@ -76,8 +92,21 @@ def _frontmost_app() -> str:
     return ""
 
 
+# system_profiler is slow (~0.5-2s) and display geometry does not change at
+# runtime in practice; cache the parsed logical sizes per display index.
+_screen_size_cache: Dict[int, tuple[int, int]] = {}
+
+
 def _screen_logical_size(display: int = 1) -> tuple[int, int]:
-    """Return macOS logical point dimensions for the requested display."""
+    """Return macOS logical point dimensions for the requested display.
+
+    Cached after the first successful system_profiler probe; repeat calls
+    for the same display index cost no subprocess. If the probe fails the
+    (1920, 1080) fallback is deliberately not cached, so a later call can
+    recover the real size once system_profiler works again.
+    """
+    if display in _screen_size_cache:
+        return _screen_size_cache[display]
     try:
         r = subprocess.run(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], capture_output=True, text=True, timeout=5)
         if r.returncode == 0:
@@ -92,7 +121,9 @@ def _screen_logical_size(display: int = 1) -> tuple[int, int]:
                         displays.append((nums[0], nums[1]))
             if displays:
                 idx = max(0, min(len(displays) - 1, display - 1))
-                return displays[idx]
+                result = displays[idx]
+                _screen_size_cache[display] = result
+                return result
     except Exception:
         pass
     return (1920, 1080)

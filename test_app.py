@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import importlib
+import json
+import logging
 from types import SimpleNamespace
-from typing import Iterator
+from typing import Callable, Iterator, List
 
 import httpx
 import pytest
@@ -25,8 +28,38 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def _ok_run(*args, **kwargs):  # noqa: ANN002, ANN003
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
+@pytest.fixture()
+def install_cliclick_ok(monkeypatch: pytest.MonkeyPatch) -> Callable[[], List[List[str]]]:
+    """Scope cliclick success-stubbing to the requesting test only.
+
+    Patches ``app_module._run_cliclick`` (the single funnel for all input
+    endpoints) instead of the global ``subprocess.run``. Returns a factory
+    that installs the stub and yields the recorded command list, so tests
+    can assert the exact cliclick argv when needed. ``monkeypatch`` undoes
+    the patch automatically at teardown — nothing leaks across tests.
+    """
+
+    def _install() -> List[List[str]]:
+        recorded: List[List[str]] = []
+
+        def _fake_run_cliclick(cmd, timeout, fail_detail):  # noqa: ANN001, ANN202
+            recorded.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(app_module, "_run_cliclick", _fake_run_cliclick)
+        return recorded
+
+    return _install
+
+
+@pytest.fixture()
+def frontmost_app(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Factory to stub the frontmost-app lookup for a single test."""
+
+    def _set(name: str) -> None:
+        monkeypatch.setattr(app_module, "_frontmost_app", lambda: name)
+
+    return _set
 
 
 def test_health_endpoint(client: TestClient) -> None:
@@ -60,25 +93,27 @@ def test_pause_resume_state(client: TestClient) -> None:
     assert not PAUSE_FILE.exists()
 
 
-def test_protected_apps_blocking(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app_module, "_frontmost_app", lambda: "Keychain Access")
+def test_protected_apps_blocking(client: TestClient, frontmost_app, install_cliclick_ok) -> None:  # noqa: ANN001
+    frontmost_app("Keychain Access")
 
     resp_click = client.post("/api/click", json={"x": 10, "y": 10, "force": False})
     assert resp_click.status_code == 403
     assert "Keychain Access" in resp_click.json()["detail"]
 
-    monkeypatch.setattr(app_module.subprocess, "run", _ok_run)
+    recorded = install_cliclick_ok()
     resp_force = client.post("/api/click", json={"x": 10, "y": 10, "force": True})
     assert resp_force.status_code == 200
+    assert len(recorded) == 1 and recorded[0][-1].endswith(":10,10")
 
 
-def test_empty_frontmost_does_not_block(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_empty_frontmost_does_not_block(client: TestClient, frontmost_app, install_cliclick_ok) -> None:  # noqa: ANN001
     # Lookup failure (empty frontmost) must not fail-closed the whole API.
-    monkeypatch.setattr(app_module, "_frontmost_app", lambda: "")
-    monkeypatch.setattr(app_module.subprocess, "run", _ok_run)
+    frontmost_app("")
+    recorded = install_cliclick_ok()
 
     resp = client.post("/api/click", json={"x": 10, "y": 10, "force": False})
     assert resp.status_code == 200
+    assert len(recorded) == 1
 
 
 def test_negative_coordinates_rejected(client: TestClient) -> None:
@@ -166,3 +201,46 @@ def test_api_token_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     assert gated.post("/api/pause", headers={"X-API-Key": "wrong"}).status_code == 401
     assert gated.get("/api/health").status_code == 200  # health always open
     assert gated.post("/api/pause", headers={"X-API-Key": "s3cret-token"}).status_code == 200
+
+
+def test_unset_api_token_emits_startup_warning(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reloading the module with ARTHUR_API_TOKEN unset must warn (opt-in
+    # default stays unauthenticated, but never silently). The warning is
+    # emitted at import time, so drive caplog during the reload.
+    monkeypatch.delenv("ARTHUR_API_TOKEN", raising=False)
+    with caplog.at_level(logging.WARNING, logger="arthur-mac-gui"):
+        importlib.reload(app_module)
+        messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("ARTHUR_API_TOKEN is unset" in m for m in messages)
+    # Reloading must not break the app: health still answers.
+    assert TestClient(app_module.app).get("/api/health").status_code == 200
+
+
+def test_screen_logical_size_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    # system_profiler is slow; after the first probe the size must be cached
+    # so repeat lookups for the same display make no new subprocess call.
+    calls: List[int] = []
+    payload = {"SPDisplaysDataType": [{"spdisplays_ndrvs": [{"_spdisplays_resolution": "1512 x 982"}]}]}
+
+    def _fake_run(cmd, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(1)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(app_module, "_screen_size_cache", {})
+    monkeypatch.setattr(app_module.subprocess, "run", _fake_run)
+
+    assert app_module._screen_logical_size(1) == (1512, 982)
+    assert app_module._screen_logical_size(1) == (1512, 982)
+    assert app_module._screen_logical_size(1) == (1512, 982)
+    assert len(calls) == 1
+
+    # The (1920, 1080) fallback must NOT be cached: a failed probe leaves the
+    # cache untouched so a later call can recover the real size.
+    monkeypatch.setattr(app_module, "_screen_size_cache", {})
+
+    def _failing_run(cmd, **kwargs):  # noqa: ANN001, ANN202
+        return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(app_module.subprocess, "run", _failing_run)
+    assert app_module._screen_logical_size(2) == (1920, 1080)
+    assert app_module._screen_size_cache == {}
