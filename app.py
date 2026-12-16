@@ -23,7 +23,8 @@ CLICLICK = os.environ.get("CLICLICK_PATH", "/opt/homebrew/bin/cliclick")
 OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://10.1.24.20:20128/v1/chat/completions")
 OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 
-PROTECTED_APPS = {"keychain access", "passwords", "1password", "bitwarden", "system settings", "system preferences"}
+PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords,1password,bitwarden,system settings,system preferences")
+PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 
 app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version="1.0.0")
 
