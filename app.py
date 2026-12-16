@@ -6,15 +6,17 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from PIL import Image, ImageDraw
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
 BASE_DIR = pathlib.Path(os.environ.get("ARTHUR_BASE_DIR", os.getcwd()))
 AUDIT_LOG = BASE_DIR / "audit.log"
@@ -26,7 +28,26 @@ OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords,1password,bitwarden,system settings,system preferences")
 PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 
+API_TOKEN = os.environ.get("ARTHUR_API_TOKEN", "")
+
 app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version="1.0.0")
+
+
+class _ApiTokenMiddleware(BaseHTTPMiddleware):
+    """Opt-in shared-secret gate. Active only when ARTHUR_API_TOKEN is set.
+
+    When a token is configured, every request except /api/health must carry
+    it in the X-API-Key header. When unset, behaviour is unchanged (trusted LAN).
+    """
+
+    async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        if API_TOKEN and request.url.path != "/api/health":
+            if request.headers.get("x-api-key") != API_TOKEN:
+                return Response(content='{"detail":"Unauthorized: missing or invalid X-API-Key"}', status_code=401, media_type="application/json")
+        return await call_next(request)
+
+
+app.add_middleware(_ApiTokenMiddleware)
 
 
 def _audit(action: str, detail: str) -> None:
@@ -66,7 +87,7 @@ def _screen_logical_size(display: int = 1) -> tuple[int, int]:
                 for ndrv in gpu.get("spdisplays_ndrvs", []):
                     # Prefer UI Looks like (logical points) over raw Retina pixels
                     res_str = ndrv.get("_spdisplays_resolution") or ndrv.get("_spdisplays_pixels") or ""
-                    nums = [int(x) for x in __import__("re").findall(r"\d+", res_str)]
+                    nums = [int(x) for x in re.findall(r"\d+", res_str)]
                     if len(nums) >= 2:
                         displays.append((nums[0], nums[1]))
             if displays:
@@ -82,7 +103,11 @@ def _check_input_allowed(force: bool = False) -> None:
         raise HTTPException(status_code=423, detail="Mac GUI control is paused (GUI_PAUSED flag active).")
     if not force:
         front = _frontmost_app()
-        if front.lower() in PROTECTED_APPS:
+        # Block only on a *known* protected app. An empty frontmost result
+        # means the lookup failed (e.g. lsappinfo unavailable), not that a
+        # protected app is focused — failing closed there would break all
+        # legitimate control whenever the lookup hiccups.
+        if front and front.lower() in PROTECTED_APPS:
             raise HTTPException(
                 status_code=403,
                 detail=f"Blocked input while protected app '{front}' is focused. Ask Evan first.",
@@ -169,8 +194,17 @@ def health(check_screen: bool = False) -> Dict[str, Any]:
     }
 
 
+@app.get("/")
+def root() -> Dict[str, Any]:
+    return {"service": "arthur-mac-gui", "docs": "/docs", "health": "/api/health"}
+
+
 @app.get("/api/screenshot")
-def screenshot(max_width: int = 1280, grid: bool = False, display: int = 1) -> Response:
+def screenshot(
+    max_width: int = Query(1280, ge=1, le=8192),
+    grid: bool = False,
+    display: int = Query(1, ge=1, le=16),
+) -> Response:
     try:
         img, log_w, log_h = _capture_screen_pil(max_width=max_width, grid=grid, display=display)
     except Exception as exc:
@@ -192,7 +226,7 @@ def screenshot(max_width: int = 1280, grid: bool = False, display: int = 1) -> R
 class VisionQuery(BaseModel):
     question: str = "Describe what is currently on the Mac screen and list key clickable elements with approximate (x, y) coordinates."
     grid: bool = True
-    display: int = 1
+    display: int = Field(1, ge=1, le=16)
 
 
 @app.post("/api/vision")
@@ -222,14 +256,21 @@ def vision_inspect(req: VisionQuery) -> Dict[str, Any]:
             ],
         }],
     }
-    with httpx.Client(timeout=45.0) as client:
-        r = client.post(
-            OMNIROUTE_URL,
-            headers={"Authorization": f"Bearer {OMNIROUTE_KEY}", "Content-Type": "application/json"},
-            json=payload,
-        )
-        r.raise_for_status()
-        answer = r.json()["choices"][0]["message"]["content"].strip()
+    headers = {"Content-Type": "application/json"}
+    if OMNIROUTE_KEY:
+        headers["Authorization"] = f"Bearer {OMNIROUTE_KEY}"
+    try:
+        with httpx.Client(timeout=45.0) as client:
+            r = client.post(OMNIROUTE_URL, headers=headers, json=payload)
+            r.raise_for_status()
+            answer = r.json()["choices"][0]["message"]["content"].strip()
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Vision upstream unavailable at {OMNIROUTE_URL}: {exc.__class__.__name__}",
+        ) from exc
+    except (KeyError, IndexError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=502, detail="Vision upstream returned an unexpected response shape.") from exc
 
     _audit("VISION", req.question[:120])
     return {
@@ -242,8 +283,11 @@ def vision_inspect(req: VisionQuery) -> Dict[str, Any]:
 
 @app.get("/api/windows")
 def list_windows() -> Dict[str, Any]:
-    r = subprocess.run(["/usr/bin/lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=3)
-    apps = __import__("re").findall(r'"([^"]+)"', r.stdout)
+    try:
+        r = subprocess.run(["/usr/bin/lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=3)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Could not list visible apps: {exc.__class__.__name__}") from exc
+    apps = re.findall(r'"([^"]+)"', r.stdout)
     return {"frontmost_app": _frontmost_app(), "visible_apps": apps}
 
 
@@ -255,16 +299,29 @@ class AppOpenReq(BaseModel):
 def open_app(req: AppOpenReq) -> Dict[str, Any]:
     if PAUSE_FILE.exists():
         raise HTTPException(status_code=423, detail="Mac GUI control is paused.")
-    r = subprocess.run(["open", "-a", req.app], capture_output=True, text=True, timeout=8)
+    try:
+        r = subprocess.run(["open", "-a", req.app], capture_output=True, text=True, timeout=8)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Could not open app: {exc.__class__.__name__}") from exc
     if r.returncode != 0:
         raise HTTPException(status_code=400, detail=r.stderr.strip() or f"Could not open {req.app}")
     _audit("OPEN_APP", req.app)
     return {"ok": True, "opened": req.app}
 
 
+def _run_cliclick(cmd: List[str], timeout: int, fail_detail: str) -> subprocess.CompletedProcess:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"{fail_detail}: {exc.__class__.__name__}") from exc
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or fail_detail)
+    return r
+
+
 class ClickReq(BaseModel):
-    x: int
-    y: int
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
     button: str = "left"  # left | right | double
     force: bool = False
 
@@ -273,9 +330,7 @@ class ClickReq(BaseModel):
 def click(req: ClickReq) -> Dict[str, Any]:
     _check_input_allowed(req.force)
     op = {"left": "c", "right": "rc", "double": "dc"}.get(req.button.lower(), "c")
-    r = subprocess.run([CLICLICK, f"{op}:{req.x},{req.y}"], capture_output=True, text=True, timeout=8)
-    if r.returncode != 0:
-        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick failed (check Accessibility permission)")
+    _run_cliclick([CLICLICK, f"{op}:{req.x},{req.y}"], 8, "cliclick failed (check Accessibility permission)")
     _audit("CLICK", f"{req.button} ({req.x},{req.y}) app={_frontmost_app()}")
     return {"ok": True, "action": "click", "x": req.x, "y": req.y, "button": req.button}
 
@@ -292,9 +347,7 @@ def type_text(req: TypeReq) -> Dict[str, Any]:
     cmd = [CLICLICK, f"t:{req.text}"]
     if req.press_enter:
         cmd.append("kp:return")
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    if r.returncode != 0:
-        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick type failed")
+    _run_cliclick(cmd, 10, "cliclick type failed")
     _audit("TYPE", f"len={len(req.text)} enter={req.press_enter} app={_frontmost_app()}")
     return {"ok": True, "action": "type", "chars": len(req.text), "press_enter": req.press_enter}
 
@@ -327,9 +380,7 @@ def hotkey(req: HotkeyReq) -> Dict[str, Any]:
     if mods:
         cmd.append("ku:" + ",".join(mods))
 
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
-    if r.returncode != 0:
-        raise HTTPException(status_code=500, detail=r.stderr.strip() or "cliclick hotkey failed")
+    _run_cliclick(cmd, 6, "cliclick hotkey failed")
     _audit("HOTKEY", f"{'+'.join(mods + [req.key])} app={_frontmost_app()}")
     return {"ok": True, "hotkey": "+".join(mods + [req.key])}
 

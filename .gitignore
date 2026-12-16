@@ -1,7 +1,11 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 .ha_token
+.env
 *.log
+GUI_PAUSED
+launcher
 .DS_Store
 GEMINI.md

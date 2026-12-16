@@ -5,27 +5,32 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <limits.h>
+#include <mach-o/dyld.h>
 
 extern char **environ;
 
 int main(int argc, char **argv) {
     (void)argc;
-    (void)argv;
 
-    // Resolve directory containing this executable via /proc equivalent on macOS: use argv[0] realpath when possible.
-    // Fallback to current working directory.
+    // Resolve the directory containing this executable.
+    // macOS has no /proc/self/exe; _NSGetExecutablePath is the native API.
     char exe_dir[PATH_MAX] = {0};
-    if (realpath("/proc/self/exe", exe_dir) == NULL) {
-        // macOS does not expose /proc; use argv[0]
-        // If argv[0] is a relative path, realpath it.
-        if (argv && argv[0]) {
-            char resolved[PATH_MAX];
-            if (realpath(argv[0], resolved)) {
-                // Strip basename
-                char *slash = strrchr(resolved, '/');
-                if (slash) *slash = '\0';
-                snprintf(exe_dir, sizeof(exe_dir), "%s", resolved);
-            }
+    char exe_path[PATH_MAX] = {0};
+    uint32_t exe_path_size = sizeof(exe_path);
+    if (_NSGetExecutablePath(exe_path, &exe_path_size) == 0) {
+        char resolved[PATH_MAX];
+        if (realpath(exe_path, resolved)) {
+            char *slash = strrchr(resolved, '/');
+            if (slash) *slash = '\0';
+            snprintf(exe_dir, sizeof(exe_dir), "%s", resolved);
+        }
+    }
+    if (exe_dir[0] == '\0' && argv && argv[0]) {
+        char resolved[PATH_MAX];
+        if (realpath(argv[0], resolved)) {
+            char *slash = strrchr(resolved, '/');
+            if (slash) *slash = '\0';
+            snprintf(exe_dir, sizeof(exe_dir), "%s", resolved);
         }
     }
     if (exe_dir[0] == '\0') {
@@ -49,10 +54,13 @@ int main(int argc, char **argv) {
     const char *port_env = getenv("PORT");
     snprintf(port_str, sizeof(port_str), "%s", port_env ? port_env : "8094");
 
+    const char *host_env = getenv("HOST");
+    const char *host_str = host_env ? host_env : "0.0.0.0";
+
     char *uvicorn_argv[] = {
         uvicorn_path,
         "app:app",
-        "--host", "0.0.0.0",
+        "--host", (char *)host_str,
         "--port", port_str,
         NULL
     };
