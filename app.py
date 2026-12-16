@@ -16,12 +16,12 @@ from fastapi.responses import Response
 from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
-BASE_DIR = pathlib.Path("/Users/evanbeechem/Projects/arthur-mac-gui")
+BASE_DIR = pathlib.Path(os.environ.get("ARTHUR_BASE_DIR", os.getcwd()))
 AUDIT_LOG = BASE_DIR / "audit.log"
 PAUSE_FILE = BASE_DIR / "GUI_PAUSED"
-CLICLICK = "/opt/homebrew/bin/cliclick"
-OMNIROUTE_URL = "http://10.1.24.20:20128/v1/chat/completions"
-OMNIROUTE_KEY = "sk-1255b1ff4-9fd38ec05a61c7238fa7a5b4c504a6f6"
+CLICLICK = os.environ.get("CLICLICK_PATH", "/opt/homebrew/bin/cliclick")
+OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://10.1.24.20:20128/v1/chat/completions")
+OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 
 PROTECTED_APPS = {"keychain access", "passwords", "1password", "bitwarden", "system settings", "system preferences"}
 
