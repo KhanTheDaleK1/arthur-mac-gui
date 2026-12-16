@@ -20,7 +20,7 @@ BASE_DIR = pathlib.Path(os.environ.get("ARTHUR_BASE_DIR", os.getcwd()))
 AUDIT_LOG = BASE_DIR / "audit.log"
 PAUSE_FILE = BASE_DIR / "GUI_PAUSED"
 CLICLICK = os.environ.get("CLICLICK_PATH", "/opt/homebrew/bin/cliclick")
-OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://10.1.24.20:20128/v1/chat/completions")
+OMNIROUTE_URL = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128/v1/chat/completions")
 OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 
 PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords,1password,bitwarden,system settings,system preferences")

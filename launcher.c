@@ -44,11 +44,16 @@ int main(int argc, char **argv) {
     }
     char uvicorn_path[PATH_MAX];
     snprintf(uvicorn_path, sizeof(uvicorn_path), "%s/.venv/bin/uvicorn", exe_dir);
+
+    char port_str[10];
+    const char *port_env = getenv("PORT");
+    snprintf(port_str, sizeof(port_str), "%s", port_env ? port_env : "8094");
+
     char *uvicorn_argv[] = {
         uvicorn_path,
         "app:app",
         "--host", "0.0.0.0",
-        "--port", "8094",
+        "--port", port_str,
         NULL
     };
     pid_t pid;
