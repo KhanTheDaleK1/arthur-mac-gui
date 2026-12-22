@@ -238,14 +238,75 @@ def screenshot(
     quality: int = Query(82, ge=10, le=100),
     grid: bool = False,
     display: int = Query(1, ge=1, le=16),
+    crop_x: Optional[int] = Query(None, ge=0),
+    crop_y: Optional[int] = Query(None, ge=0),
+    crop_w: Optional[int] = Query(None, ge=1),
+    crop_h: Optional[int] = Query(None, ge=1),
 ) -> Response:
     try:
         img, log_w, log_h = _capture_screen_pil(max_width=max_width, grid=grid, display=display)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if crop_x is not None or crop_y is not None or crop_w is not None or crop_h is not None:
+        cx = crop_x or 0
+        cy = crop_y or 0
+        cw = crop_w or (img.width - cx)
+        ch = crop_h or (img.height - cy)
+        # Scale crop parameters if max_width resized the image or if logical vs raw coordinates are used.
+        # Note: crop_x/y/w/h are expected in the captured image's coordinate space (or scaled appropriately).
+        # Let's support scaling or direct box cropping on the PIL image:
+        box = (cx, cy, min(img.width, cx + cw), min(img.height, cy + ch))
+        if box[0] < box[2] and box[1] < box[3]:
+            img = img.crop(box)
+
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     _audit("SCREENSHOT", f"display={display} max_width={max_width} quality={quality} grid={grid} logical={log_w}x{log_h}")
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/jpeg",
+        headers={
+            "X-Screen-Width": str(log_w),
+            "X-Screen-Height": str(log_h),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/screenshot/crop")
+def screenshot_crop(
+    x: int = Query(..., ge=0),
+    y: int = Query(..., ge=0),
+    w: int = Query(..., ge=1),
+    h: int = Query(..., ge=1),
+    max_width: int = Query(1280, ge=1, le=8192),
+    quality: int = Query(82, ge=10, le=100),
+    grid: bool = False,
+    display: int = Query(1, ge=1, le=16),
+) -> Response:
+    try:
+        img, log_w, log_h = _capture_screen_pil(max_width=max_width, grid=grid, display=display)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    # Map logical coordinates to image coordinates if necessary, or crop directly on image pixels.
+    # To be extremely robust, let's map logical (x, y, w, h) to current img (width, height) based on log_w, log_h:
+    scale_x = img.width / float(log_w)
+    scale_y = img.height / float(log_h)
+    
+    px = int(x * scale_x)
+    py = int(y * scale_y)
+    pw = int(w * scale_x)
+    ph = int(h * scale_y)
+
+    box = (px, py, min(img.width, px + pw), min(img.height, py + ph))
+    if box[0] < box[2] and box[1] < box[3]:
+        img = img.crop(box)
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    _audit("SCREENSHOT_CROP", f"x={x} y={y} w={w} h={h} display={display}")
     return Response(
         content=buf.getvalue(),
         media_type="image/jpeg",

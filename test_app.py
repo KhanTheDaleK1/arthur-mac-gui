@@ -271,3 +271,23 @@ def test_telemetry_header_present(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.headers.get("X-Arthur-Telemetry") == "active"
 
+
+def test_screenshot_crop_endpoint_and_params(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image as _Image
+
+    fake_img = _Image.new("RGB", (200, 200), (100, 100, 100))
+    monkeypatch.setattr(app_module, "_capture_screen_pil", lambda **kw: (fake_img, 100, 100))
+
+    # Test /api/screenshot with crop params
+    resp = client.get("/api/screenshot", params={"crop_x": 10, "crop_y": 10, "crop_w": 50, "crop_h": 50})
+    assert resp.status_code == 200
+
+    # Test /api/screenshot/crop endpoint
+    resp_crop = client.get("/api/screenshot/crop", params={"x": 0, "y": 0, "w": 40, "h": 40})
+    assert resp_crop.status_code == 200
+
+    # Test validation
+    assert client.get("/api/screenshot/crop", params={"x": -1, "y": 0, "w": 10, "h": 10}).status_code == 422
+    assert client.get("/api/screenshot/crop", params={"x": 0, "y": 0, "w": 0, "h": 10}).status_code == 422
+
+
