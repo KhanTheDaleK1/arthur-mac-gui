@@ -233,6 +233,7 @@ def root() -> Dict[str, Any]:
 @app.get("/api/screenshot")
 def screenshot(
     max_width: int = Query(1280, ge=1, le=8192),
+    quality: int = Query(82, ge=10, le=100),
     grid: bool = False,
     display: int = Query(1, ge=1, le=16),
 ) -> Response:
@@ -241,8 +242,8 @@ def screenshot(
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=82)
-    _audit("SCREENSHOT", f"display={display} max_width={max_width} grid={grid} logical={log_w}x{log_h}")
+    img.save(buf, format="JPEG", quality=quality)
+    _audit("SCREENSHOT", f"display={display} max_width={max_width} quality={quality} grid={grid} logical={log_w}x{log_h}")
     return Response(
         content=buf.getvalue(),
         media_type="image/jpeg",
@@ -258,6 +259,7 @@ class VisionQuery(BaseModel):
     question: str = "Describe what is currently on the Mac screen and list key clickable elements with approximate (x, y) coordinates."
     grid: bool = True
     display: int = Field(1, ge=1, le=16)
+    max_width: int = Field(1280, ge=100, le=8192)
 
 
 @app.post("/api/vision")

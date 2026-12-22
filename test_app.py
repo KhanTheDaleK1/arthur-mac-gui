@@ -126,8 +126,25 @@ def test_negative_coordinates_rejected(client: TestClient) -> None:
 
 def test_screenshot_param_validation(client: TestClient) -> None:
     assert client.get("/api/screenshot", params={"max_width": 0}).status_code == 422
+    assert client.get("/api/screenshot", params={"quality": 5}).status_code == 422
+    assert client.get("/api/screenshot", params={"quality": 101}).status_code == 422
     assert client.get("/api/screenshot", params={"display": 0}).status_code == 422
     assert client.get("/api/screenshot", params={"display": 99}).status_code == 422
+
+
+def test_screenshot_quality_parameter(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image as _Image
+
+    fake_img = _Image.new("RGB", (100, 100), (255, 255, 255))
+    monkeypatch.setattr(app_module, "_capture_screen_pil", lambda **kw: (fake_img, 1920, 1080))
+
+    resp_low = client.get("/api/screenshot", params={"quality": 20})
+    resp_high = client.get("/api/screenshot", params={"quality": 95})
+
+    assert resp_low.status_code == 200
+    assert resp_high.status_code == 200
+    # Lower quality JPEG should generally produce smaller payload size
+    assert len(resp_low.content) < len(resp_high.content)
 
 
 def test_vision_upstream_down_returns_503(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
