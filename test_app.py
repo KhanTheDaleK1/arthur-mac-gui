@@ -264,3 +264,10 @@ def test_screen_logical_size_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_module.subprocess, "run", _failing_run)
     assert app_module._screen_logical_size(2) == (1920, 1080)
     assert app_module._screen_size_cache == {}
+
+
+def test_telemetry_header_present(client: TestClient) -> None:
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.headers.get("X-Arthur-Telemetry") == "active"
+

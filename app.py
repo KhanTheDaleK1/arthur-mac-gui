@@ -60,7 +60,9 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
         if API_TOKEN and request.url.path != "/api/health":
             if request.headers.get("x-api-key") != API_TOKEN:
                 return Response(content='{"detail":"Unauthorized: missing or invalid X-API-Key"}', status_code=401, media_type="application/json")
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["X-Arthur-Telemetry"] = "active"
+        return response
 
 
 app.add_middleware(_ApiTokenMiddleware)
