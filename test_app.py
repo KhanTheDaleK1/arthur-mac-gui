@@ -312,3 +312,17 @@ def test_screenshot_crop_scales_logical_coordinates(client: TestClient, monkeypa
     assert cropped.size == (40, 40)
 
 
+def test_health_with_screen_check(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stub screen capture to avoid actual OS calls
+    from PIL import Image as _Image
+    fake_img = _Image.new("RGB", (100, 100), (0, 0, 0))
+    monkeypatch.setattr(app_module, "_capture_screen_pil", lambda **kw: (fake_img, 100, 100))
+
+    response = client.get("/api/health", params={"check_screen": True})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert data["screen_recording_ok"] is True
+    assert data["screen_error"] == ""
+
+
