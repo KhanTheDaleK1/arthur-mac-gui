@@ -278,16 +278,34 @@ def test_screenshot_crop_endpoint_and_params(client: TestClient, monkeypatch: py
     fake_img = _Image.new("RGB", (200, 200), (100, 100, 100))
     monkeypatch.setattr(app_module, "_capture_screen_pil", lambda **kw: (fake_img, 100, 100))
 
-    # Test /api/screenshot with crop params
-    resp = client.get("/api/screenshot", params={"crop_x": 10, "crop_y": 10, "crop_w": 50, "crop_h": 50})
+    # Test /api/screenshot with crop params (x, y, w, h) in logical coordinates
+    resp = client.get("/api/screenshot", params={"x": 10, "y": 10, "w": 50, "h": 50})
     assert resp.status_code == 200
 
-    # Test /api/screenshot/crop endpoint
-    resp_crop = client.get("/api/screenshot/crop", params={"x": 0, "y": 0, "w": 40, "h": 40})
-    assert resp_crop.status_code == 200
+    # The dedicated /api/screenshot/crop route must no longer exist.
+    assert client.get("/api/screenshot/crop", params={"x": 0, "y": 0, "w": 40, "h": 40}).status_code == 404
 
     # Test validation
-    assert client.get("/api/screenshot/crop", params={"x": -1, "y": 0, "w": 10, "h": 10}).status_code == 422
-    assert client.get("/api/screenshot/crop", params={"x": 0, "y": 0, "w": 0, "h": 10}).status_code == 422
+    assert client.get("/api/screenshot", params={"x": -1, "y": 0, "w": 10, "h": 10}).status_code == 422
+    assert client.get("/api/screenshot", params={"x": 0, "y": 0, "w": 0, "h": 10}).status_code == 422
+
+
+def test_screenshot_crop_scales_logical_coordinates(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image as _Image
+
+    # Captured image is 200x200 px while logical screen is 100x100 points,
+    # so logical coords are scaled by 2: logical box (10, 10, 30, 30)
+    # must map to pixel box (20, 20, 60, 60).
+    fake_img = _Image.new("RGB", (200, 200), (0, 0, 0))
+    monkeypatch.setattr(app_module, "_capture_screen_pil", lambda **kw: (fake_img, 100, 100))
+
+    resp = client.get("/api/screenshot", params={"x": 10, "y": 10, "w": 20, "h": 20})
+    assert resp.status_code == 200
+
+    from io import BytesIO
+    from PIL import Image
+
+    cropped = Image.open(BytesIO(resp.content))
+    assert cropped.size == (40, 40)
 
 
