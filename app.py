@@ -250,15 +250,27 @@ def screenshot(
 
     if x is not None or y is not None or w is not None or h is not None:
         # Scale crop parameters if max_width resized the image or if logical vs raw coordinates are used.
-        scale_x = img.width / float(log_w)
-        scale_y = img.height / float(log_h)
-        
+        safe_log_w = max(1, log_w)
+        safe_log_h = max(1, log_h)
+        scale_x = img.width / float(safe_log_w)
+        scale_y = img.height / float(safe_log_h)
+
+        # Validate that crop coordinates fit within logical dimensions
+        if (x or 0) >= log_w or (y or 0) >= log_h:
+            raise HTTPException(status_code=422, detail="Crop coordinates exceed screen dimensions")
+
         px = int((x or 0) * scale_x)
         py = int((y or 0) * scale_y)
         pw = int((w or (log_w - (x or 0))) * scale_x)
         ph = int((h or (log_h - (y or 0))) * scale_y)
         
-        box = (px, py, min(img.width, px + pw), min(img.height, py + ph))
+        # Ensure crop box is within actual image dimensions
+        box = (
+            max(0, min(px, img.width - 1)),
+            max(0, min(py, img.height - 1)),
+            max(0, min(img.width, px + pw)),
+            max(0, min(img.height, py + ph)),
+        )
         if box[0] < box[2] and box[1] < box[3]:
             img = img.crop(box)
 

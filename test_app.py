@@ -288,6 +288,9 @@ def test_screenshot_crop_endpoint_and_params(client: TestClient, monkeypatch: py
     # Test validation
     assert client.get("/api/screenshot", params={"x": -1, "y": 0, "w": 10, "h": 10}).status_code == 422
     assert client.get("/api/screenshot", params={"x": 0, "y": 0, "w": 0, "h": 10}).status_code == 422
+    assert client.get("/api/screenshot", params={"x": 101, "y": 0}).status_code == 422
+    assert client.get("/api/screenshot", params={"x": 0, "y": 101}).status_code == 422
+
 
 
 def test_screenshot_crop_scales_logical_coordinates(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
