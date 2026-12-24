@@ -410,6 +410,11 @@ def click(req: ClickReq) -> Dict[str, Any]:
     return {"ok": True, "action": "click", "x": req.x, "y": req.y, "button": req.button}
 
 
+@app.post("/api/input/click")
+def click_input(req: ClickReq) -> Dict[str, Any]:
+    return click(req)
+
+
 class TypeReq(BaseModel):
     text: str
     press_enter: bool = False
