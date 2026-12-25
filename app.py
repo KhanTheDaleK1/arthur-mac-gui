@@ -55,6 +55,11 @@ if not API_TOKEN:
 app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version="1.0.0")
 
 
+_start_time = time.time()
+_total_requests = 0
+_rate_limit_rejections = 0
+
+
 class _ApiTokenMiddleware(BaseHTTPMiddleware):
     """Opt-in shared-secret gate. Active only when ARTHUR_API_TOKEN is set.
 
@@ -63,7 +68,9 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
-        if API_TOKEN and request.url.path != "/api/health":
+        global _total_requests
+        _total_requests += 1
+        if API_TOKEN and request.url.path not in ("/api/health", "/api/metrics"):
             if request.headers.get("x-api-token") != API_TOKEN:
                 return Response(content='{"detail":"Forbidden: missing or invalid X-API-TOKEN"}', status_code=403, media_type="application/json")
         response = await call_next(request)
@@ -73,7 +80,8 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
 
 class _RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if RATE_LIMIT_ENABLED and request.url.path.startswith("/api/"):
+        global _rate_limit_rejections
+        if RATE_LIMIT_ENABLED and request.url.path.startswith("/api/") and request.url.path != "/api/metrics":
             client_ip = request.client.host if request.client else "unknown"
             now = time.time()
             
@@ -85,6 +93,7 @@ class _RateLimitMiddleware(BaseHTTPMiddleware):
             state["last_update"] = now
             
             if state["tokens"] < 1.0:
+                _rate_limit_rejections += 1
                 return Response(content='{"detail":"Too many requests"}', status_code=429, media_type="application/json")
             
             state["tokens"] -= 1.0
@@ -253,6 +262,34 @@ def health(check_screen: bool = False) -> Dict[str, Any]:
         "accessibility_ok": bool(front),
         "frontmost_app": front,
         "logical_screen": [log_w, log_h],
+    }
+
+
+@app.get("/api/metrics")
+def metrics() -> Dict[str, Any]:
+    now = time.time()
+    uptime = now - _start_time
+    
+    # Calculate current bucket states with refill
+    buckets = {}
+    for ip, state in _rate_limit_store.items():
+        elapsed = now - state["last_update"]
+        current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+        buckets[ip] = {
+            "tokens": round(current_tokens, 2),
+            "last_update": state["last_update"]
+        }
+
+    return {
+        "ok": True,
+        "uptime_seconds": round(uptime, 2),
+        "total_requests": _total_requests,
+        "rate_limit_rejections": _rate_limit_rejections,
+        "rate_limit_enabled": RATE_LIMIT_ENABLED,
+        "rate_limit_burst": RATE_LIMIT_BURST,
+        "rate_limit_refill_rate": RATE_LIMIT_REFILL_RATE,
+        "active_buckets_count": len(_rate_limit_store),
+        "rate_limit_buckets": buckets,
     }
 
 
