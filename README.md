@@ -51,6 +51,10 @@ Or directly with uvicorn:
 
 Interactive docs: `http://<host>:8094/docs` · Health: `GET /api/health?check_screen=true`
 
+## C Launcher
+`launcher.c` acts as a thin native wrapper. It is compiled to the `launcher` binary and resolves the executable's absolute directory via `_NSGetExecutablePath`, prepends it to `PATH` (ensuring `cliclick` and other tools in the same directory are found), and invokes `.venv/bin/uvicorn` to start the FastAPI server. This ensures the service runs within the correct virtual environment context regardless of where it is launched from.
+
+
 ## Environment variables
 
 | Variable | Default | Purpose |
@@ -75,6 +79,7 @@ Interactive docs: `http://<host>:8094/docs` · Health: `GET /api/health?check_sc
 | `GET /api/windows` | `{frontmost_app, visible_apps}` |
 | `POST /api/app/open` | `{app}` → `open -a <app>` |
 | `POST /api/click` | `{x, y, button: left\|right\|double, force}` (coords ≥ 0) |
+| `POST /api/input/click` | Alias for `POST /api/click` |
 | `POST /api/type` | `{text, press_enter, force}` |
 | `POST /api/hotkey` | `{key, modifiers: [cmd, shift, alt, ctrl], force}` |
 | `POST /api/pause` / `POST /api/resume` | Create/remove `GUI_PAUSED`; while paused, input endpoints return **423** |
@@ -84,23 +89,16 @@ Input endpoints check the pause flag and protected-apps list first
 All actions are appended to `audit.log` in `ARTHUR_BASE_DIR` (typed text is
 logged by length only).
 
-## Tests
+## Verification
+
+To verify the service and API endpoints, run the pytest suite:
 
 ```bash
-.venv/bin/python -m pytest test_app.py -v
+.venv/bin/pytest -v
 ```
 
-12 tests cover health, pause/resume gating, protected-app blocking (and the
-empty-frontmost-lookup case), coordinate/parameter validation, vision
-upstream-failure → 503, the vision success path (mocked httpx), the
-optional `X-API-Key` gate, the unset-token startup warning, and the
-screen-size cache. They never send real clicks — `_run_cliclick`,
-`subprocess.run`, and httpx are stubbed per-test via fixtures (scoped
-monkeypatch, no global patching).
+This runs the full test suite covering API validation, authentication, and service functionality (mocking external OS calls for safety).
 
-CI (`.github/workflows/ci.yml`, `macos-latest` only because `launcher.c` is
-macOS-specific) runs `py_compile`, `gcc -Wall -Wextra` on `launcher.c`, and
-`pytest test_app.py -v`.
 
 ## Troubleshooting
 
