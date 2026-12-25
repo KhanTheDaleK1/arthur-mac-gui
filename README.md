@@ -79,7 +79,6 @@ Interactive docs: `http://<host>:8094/docs` · Health: `GET /api/health?check_sc
 | `GET /api/windows` | `{frontmost_app, visible_apps}` |
 | `POST /api/app/open` | `{app}` → `open -a <app>` |
 | `POST /api/click` | `{x, y, button: left\|right\|double, force}` (coords ≥ 0) |
-| `POST /api/input/click` | Alias for `POST /api/click` |
 | `POST /api/type` | `{text, press_enter, force}` |
 | `POST /api/hotkey` | `{key, modifiers: [cmd, shift, alt, ctrl], force}` |
 | `POST /api/pause` / `POST /api/resume` | Create/remove `GUI_PAUSED`; while paused, input endpoints return **423** |

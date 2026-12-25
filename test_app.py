@@ -64,13 +64,13 @@ def frontmost_app(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
 
 def test_input_click_endpoint(client: TestClient, install_cliclick_ok) -> None:
     recorded = install_cliclick_ok()
-    resp = client.post("/api/input/click", json={"x": 50, "y": 50, "button": "left"})
+    resp = client.post("/api/click", json={"x": 50, "y": 50, "button": "left"})
     assert resp.status_code == 200
     assert len(recorded) == 1
     assert recorded[0][-1] == "c:50,50"
 
     # Test validation
-    assert client.post("/api/input/click", json={"x": -1, "y": 50}).status_code == 422
+    assert client.post("/api/click", json={"x": -1, "y": 50}).status_code == 422
 
 
 def test_health_endpoint(client: TestClient) -> None:
