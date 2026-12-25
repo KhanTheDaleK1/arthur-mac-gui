@@ -15,12 +15,22 @@ from app import app, PAUSE_FILE
 
 
 @pytest.fixture(autouse=True)
-def _clean_pause_state() -> Iterator[None]:
+def _clean_state() -> Iterator[None]:
+    # Clean up pause file
     if PAUSE_FILE.exists():
         PAUSE_FILE.unlink()
+    
+    # Clean up rate limit store
+    app_module._rate_limit_store.clear()
+    
     yield
+    
+    # Clean up pause file
     if PAUSE_FILE.exists():
         PAUSE_FILE.unlink()
+        
+    # Clean up rate limit store
+    app_module._rate_limit_store.clear()
 
 
 @pytest.fixture()
@@ -281,6 +291,26 @@ def test_telemetry_header_present(client: TestClient) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.headers.get("X-Arthur-Telemetry") == "active"
+
+
+def test_rate_limiting(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Temporarily set a very tight rate limit for testing
+    monkeypatch.setattr(app_module, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(app_module, "RATE_LIMIT_BURST", 2)
+    monkeypatch.setattr(app_module, "RATE_LIMIT_REFILL_RATE", 0.0)
+    
+    # Clear rate limit store
+    app_module._rate_limit_store.clear()
+
+    # First two requests to /api/health should succeed
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/health").status_code == 200
+
+    # Third request should be rate limited with 429 Too Many Requests
+    resp = client.get("/api/health")
+    assert resp.status_code == 429
+    assert "Too many requests" in resp.json()["detail"]
+
 
 
 def test_screenshot_crop_endpoint_and_params(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

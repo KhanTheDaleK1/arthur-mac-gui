@@ -29,7 +29,13 @@ OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords,1password,bitwarden,system settings,system preferences")
 PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 
+import time
+
 API_TOKEN = os.environ.get("ARTHUR_API_TOKEN", "")
+RATE_LIMIT_ENABLED = os.environ.get("ARTHUR_RATE_LIMIT", "1") not in ("0", "false", "no")
+RATE_LIMIT_BURST = int(os.environ.get("ARTHUR_RATE_LIMIT_BURST", "30"))
+RATE_LIMIT_REFILL_RATE = float(os.environ.get("ARTHUR_RATE_LIMIT_REFILL_RATE", "10.0")) # tokens per second
+_rate_limit_store: Dict[str, Dict[str, Any]] = {}
 
 logger = logging.getLogger("arthur-mac-gui")
 logger.setLevel(logging.WARNING)
@@ -65,7 +71,30 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class _RateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if RATE_LIMIT_ENABLED and request.url.path.startswith("/api/"):
+            client_ip = request.client.host if request.client else "unknown"
+            now = time.time()
+            
+            state = _rate_limit_store.get(client_ip, {"tokens": float(RATE_LIMIT_BURST), "last_update": now})
+            
+            # Refill
+            elapsed = now - state["last_update"]
+            state["tokens"] = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+            state["last_update"] = now
+            
+            if state["tokens"] < 1.0:
+                return Response(content='{"detail":"Too many requests"}', status_code=429, media_type="application/json")
+            
+            state["tokens"] -= 1.0
+            _rate_limit_store[client_ip] = state
+            
+        return await call_next(request)
+
+
 app.add_middleware(_ApiTokenMiddleware)
+app.add_middleware(_RateLimitMiddleware)
 
 
 def _audit(action: str, detail: str) -> None:
