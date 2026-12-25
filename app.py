@@ -53,13 +53,13 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
     """Opt-in shared-secret gate. Active only when ARTHUR_API_TOKEN is set.
 
     When a token is configured, every request except /api/health must carry
-    it in the X-API-Key header. When unset, behaviour is unchanged (trusted LAN).
+    it in the X-API-TOKEN header. When unset, behaviour is unchanged (trusted LAN).
     """
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
         if API_TOKEN and request.url.path != "/api/health":
-            if request.headers.get("x-api-key") != API_TOKEN:
-                return Response(content='{"detail":"Unauthorized: missing or invalid X-API-Key"}', status_code=401, media_type="application/json")
+            if request.headers.get("x-api-token") != API_TOKEN:
+                return Response(content='{"detail":"Forbidden: missing or invalid X-API-TOKEN"}', status_code=403, media_type="application/json")
         response = await call_next(request)
         response.headers["X-Arthur-Telemetry"] = "active"
         return response

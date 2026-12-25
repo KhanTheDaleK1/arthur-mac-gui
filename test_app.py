@@ -228,10 +228,10 @@ def test_api_token_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_module, "API_TOKEN", "s3cret-token")
     gated = TestClient(app)
 
-    assert gated.post("/api/pause").status_code == 401
-    assert gated.post("/api/pause", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert gated.post("/api/pause").status_code == 403
+    assert gated.post("/api/pause", headers={"X-API-TOKEN": "wrong"}).status_code == 403
     assert gated.get("/api/health").status_code == 200  # health always open
-    assert gated.post("/api/pause", headers={"X-API-Key": "s3cret-token"}).status_code == 200
+    assert gated.post("/api/pause", headers={"X-API-TOKEN": "s3cret-token"}).status_code == 200
 
 
 def test_unset_api_token_emits_startup_warning(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
