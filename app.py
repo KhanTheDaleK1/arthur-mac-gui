@@ -29,6 +29,7 @@ OMNIROUTE_KEY = os.environ.get("OMNIROUTE_KEY", "")
 PROTECTED_APPS_ENV = os.environ.get("PROTECTED_APPS", "keychain access,passwords,1password,bitwarden,system settings,system preferences")
 PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 
+import multiprocessing
 import time
 
 API_TOKEN = os.environ.get("ARTHUR_API_TOKEN", "")
@@ -56,8 +57,8 @@ app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version
 
 
 _start_time = time.time()
-_total_requests = 0
-_rate_limit_rejections = 0
+_total_requests = multiprocessing.Value('i', 0)
+_rate_limit_rejections = multiprocessing.Value('i', 0)
 
 
 class _ApiTokenMiddleware(BaseHTTPMiddleware):
@@ -68,8 +69,8 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
-        global _total_requests
-        _total_requests += 1
+        with _total_requests.get_lock():
+            _total_requests.value += 1
         if API_TOKEN and request.url.path not in ("/api/health", "/api/metrics"):
             if request.headers.get("x-api-token") != API_TOKEN:
                 return Response(content='{"detail":"Forbidden: missing or invalid X-API-TOKEN"}', status_code=403, media_type="application/json")
@@ -80,7 +81,6 @@ class _ApiTokenMiddleware(BaseHTTPMiddleware):
 
 class _RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        global _rate_limit_rejections
         if RATE_LIMIT_ENABLED and request.url.path.startswith("/api/") and request.url.path != "/api/metrics":
             client_ip = request.client.host if request.client else "unknown"
             now = time.time()
@@ -93,7 +93,8 @@ class _RateLimitMiddleware(BaseHTTPMiddleware):
             state["last_update"] = now
             
             if state["tokens"] < 1.0:
-                _rate_limit_rejections += 1
+                with _rate_limit_rejections.get_lock():
+                    _rate_limit_rejections.value += 1
                 return Response(content='{"detail":"Too many requests"}', status_code=429, media_type="application/json")
             
             state["tokens"] -= 1.0
@@ -279,23 +280,32 @@ def metrics() -> Dict[str, Any]:
             "tokens": round(current_tokens, 2),
             "last_update": state["last_update"]
         }
+    
+    status = "healthy" if _rate_limit_rejections.value == 0 else "degraded"
 
     return {
         "ok": True,
         "uptime_seconds": round(uptime, 2),
-        "total_requests": _total_requests,
-        "rate_limit_rejections": _rate_limit_rejections,
+        "total_requests": _total_requests.value,
+        "rate_limit_rejections": _rate_limit_rejections.value,
         "rate_limit_enabled": RATE_LIMIT_ENABLED,
         "rate_limit_burst": RATE_LIMIT_BURST,
         "rate_limit_refill_rate": RATE_LIMIT_REFILL_RATE,
         "active_buckets_count": len(_rate_limit_store),
         "rate_limit_buckets": buckets,
+        "status": status,
     }
 
 
 @app.get("/")
 def root() -> Dict[str, Any]:
-    return {"service": "arthur-mac-gui", "docs": "/docs", "health": "/api/health"}
+    return {
+        "service": "arthur-mac-gui",
+        "docs": "/docs",
+        "health": "/api/health",
+        "metrics": "/api/metrics",
+    }
+
 
 
 @app.get("/api/screenshot")

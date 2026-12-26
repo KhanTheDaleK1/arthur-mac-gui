@@ -287,14 +287,36 @@ def test_screen_logical_size_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert app_module._screen_size_cache == {}
 
 
-def test_metrics_endpoint(client: TestClient) -> None:
-    response = client.get("/api/metrics")
-    assert response.status_code == 200
-    data = response.json()
-    assert "uptime" in data
-    assert "total_requests" in data
-    assert "rate_limit_rejections" in data
-    assert "active_token_buckets" in data
+def test_metrics_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reset counters and rate limit store
+    app_module._total_requests.value = 0
+    app_module._rate_limit_rejections.value = 0
+    app_module._rate_limit_store.clear()
+
+    # Make some requests
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/health").status_code == 200
+
+    # Trigger rate limit rejection
+    monkeypatch.setattr(app_module, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(app_module, "RATE_LIMIT_BURST", 1)
+    monkeypatch.setattr(app_module, "RATE_LIMIT_REFILL_RATE", 0.0)
+
+    # First request consumes token
+    assert client.get("/api/health").status_code == 200
+    # Second request hits 429
+    assert client.get("/api/health").status_code == 429
+
+    # Check /api/metrics
+    resp = client.get("/api/metrics")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["total_requests"] >= 4
+    assert data["rate_limit_rejections"] >= 1
+    assert "rate_limit_buckets" in data
+    assert isinstance(data["rate_limit_buckets"], dict)
+    assert data["status"] == "degraded"  # rejections occurred during this test
 
 
 def test_rate_limiting(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,37 +391,6 @@ def test_health_with_screen_check(client: TestClient, monkeypatch: pytest.Monkey
     assert data["ok"] is True
     assert data["screen_recording_ok"] is True
     assert data["screen_error"] == ""
-
-
-def test_metrics_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Reset counters and rate limit store
-    monkeypatch.setattr(app_module, "_total_requests", 0)
-    monkeypatch.setattr(app_module, "_rate_limit_rejections", 0)
-    app_module._rate_limit_store.clear()
-
-    # Make some requests
-    assert client.get("/api/health").status_code == 200
-    assert client.get("/api/health").status_code == 200
-
-    # Trigger rate limit rejection
-    monkeypatch.setattr(app_module, "RATE_LIMIT_ENABLED", True)
-    monkeypatch.setattr(app_module, "RATE_LIMIT_BURST", 1)
-    monkeypatch.setattr(app_module, "RATE_LIMIT_REFILL_RATE", 0.0)
-    
-    # First request consumes token
-    assert client.get("/api/health").status_code == 200
-    # Second request hits 429
-    assert client.get("/api/health").status_code == 429
-
-    # Check /api/metrics
-    resp = client.get("/api/metrics")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["ok"] is True
-    assert data["total_requests"] >= 4
-    assert data["rate_limit_rejections"] >= 1
-    assert "rate_limit_buckets" in data
-    assert isinstance(data["rate_limit_buckets"], dict)
 
 
 
