@@ -243,6 +243,12 @@ def _capture_screen_pil(max_width: int = 1280, grid: bool = False, display: int 
 def health(check_screen: bool = False) -> Dict[str, Any]:
     log_w, log_h = _screen_logical_size()
     front = _frontmost_app()
+    
+    cliclick_ok = os.path.exists(CLICLICK) and os.access(CLICLICK, os.X_OK)
+    # screencapture is a standard macOS tool in /usr/sbin
+    sc_path = "/usr/sbin/screencapture"
+    screencapture_ok = os.path.exists(sc_path) and os.access(sc_path, os.X_OK)
+    
     screen_ok = None
     screen_err = ""
     if check_screen:
@@ -254,10 +260,11 @@ def health(check_screen: bool = False) -> Dict[str, Any]:
             screen_err = str(exc)[:140]
 
     return {
-        "ok": True,
+        "ok": cliclick_ok and screencapture_ok,
         "service": "arthur-mac-gui",
         "paused": PAUSE_FILE.exists(),
-        "cliclick_installed": os.path.exists(CLICLICK),
+        "cliclick_installed": cliclick_ok,
+        "screencapture_installed": screencapture_ok,
         "screen_recording_ok": screen_ok,
         "screen_error": screen_err,
         "accessibility_ok": bool(front),

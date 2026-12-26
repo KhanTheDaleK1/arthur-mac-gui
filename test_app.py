@@ -83,14 +83,51 @@ def test_input_click_endpoint(client: TestClient, install_cliclick_ok) -> None:
     assert client.post("/api/click", json={"x": -1, "y": 50}).status_code == 422
 
 
-def test_health_endpoint(client: TestClient) -> None:
+def test_health_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Force dependencies to exist/be accessible for deterministic basic health test
+    monkeypatch.setattr(app_module.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(app_module.os, "access", lambda p, mode: True)
+
     response = client.get("/api/health")
     assert response.status_code == 200
     data = response.json()
     assert data["ok"] is True
     assert data["service"] == "arthur-mac-gui"
+    assert data["cliclick_installed"] is True
+    assert data["screencapture_installed"] is True
     assert "paused" in data
     assert "logical_screen" in data
+
+
+def test_health_endpoint_dependency_failures(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Test missing cliclick
+    def fake_exists(path: str) -> bool:
+        if path == app_module.CLICLICK:
+            return False
+        return True
+
+    monkeypatch.setattr(app_module.os.path, "exists", fake_exists)
+    monkeypatch.setattr(app_module.os, "access", lambda p, mode: True)
+
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is False
+    assert data["cliclick_installed"] is False
+    assert data["screencapture_installed"] is True
+
+    # Test missing screencapture
+    def fake_exists_sc(path: str) -> bool:
+        if path == "/usr/sbin/screencapture":
+            return False
+        return True
+
+    monkeypatch.setattr(app_module.os.path, "exists", fake_exists_sc)
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is False
+    assert data["screencapture_installed"] is False
 
 
 def test_root_endpoint(client: TestClient) -> None:
