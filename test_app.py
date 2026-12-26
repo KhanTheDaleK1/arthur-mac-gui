@@ -355,6 +355,34 @@ def test_metrics_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(data["rate_limit_buckets"], dict)
     assert data["status"] == "degraded"  # rejections occurred during this test
 
+    # Test include_buckets=False
+    resp_no_buckets = client.get("/api/metrics", params={"include_buckets": False})
+    assert resp_no_buckets.status_code == 200
+    data_no_buckets = resp_no_buckets.json()
+    assert "rate_limit_buckets" not in data_no_buckets
+
+    # Test reset=True
+    resp_reset = client.get("/api/metrics", params={"reset": True})
+    assert resp_reset.status_code == 200
+    data_reset = resp_reset.json()
+    assert data_reset["total_requests"] == 0
+    assert data_reset["rate_limit_rejections"] == 0
+    assert data_reset["status"] == "healthy"
+
+    # Test include_buckets=False
+    resp_no_buckets = client.get("/api/metrics", params={"include_buckets": False})
+    assert resp_no_buckets.status_code == 200
+    data_no_buckets = resp_no_buckets.json()
+    assert "rate_limit_buckets" not in data_no_buckets
+
+    # Test reset=True
+    resp_reset = client.get("/api/metrics", params={"reset": True})
+    assert resp_reset.status_code == 200
+    data_reset = resp_reset.json()
+    assert data_reset["total_requests"] == 0
+    assert data_reset["rate_limit_rejections"] == 0
+    assert data_reset["status"] == "healthy"
+
 
 def test_rate_limiting(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     # Temporarily set a very tight rate limit for testing

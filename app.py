@@ -61,6 +61,23 @@ _total_requests = multiprocessing.Value('i', 0)
 _rate_limit_rejections = multiprocessing.Value('i', 0)
 
 
+class _JsonLoggingMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        start_time = time.time()
+        response = await call_next(request)
+        duration_ms = round((time.time() - start_time) * 1000.0, 2)
+        log_entry = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+            "client_ip": request.client.host if request.client else "unknown",
+        }
+        logger.info(json.dumps(log_entry))
+        return response
+
+
 class _ApiTokenMiddleware(BaseHTTPMiddleware):
     """Opt-in shared-secret gate. Active only when ARTHUR_API_TOKEN is set.
 
@@ -103,6 +120,7 @@ class _RateLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+app.add_middleware(_JsonLoggingMiddleware)
 app.add_middleware(_ApiTokenMiddleware)
 app.add_middleware(_RateLimitMiddleware)
 
@@ -274,23 +292,33 @@ def health(check_screen: bool = False) -> Dict[str, Any]:
 
 
 @app.get("/api/metrics")
-def metrics() -> Dict[str, Any]:
+def metrics(
+    include_buckets: bool = Query(True, description="Whether to include granular IP rate limit bucket states"),
+    reset: bool = Query(False, description="Optionally reset total request and rejection counters"),
+) -> Dict[str, Any]:
     now = time.time()
     uptime = now - _start_time
-    
+
+    if reset:
+        with _total_requests.get_lock():
+            _total_requests.value = 0
+        with _rate_limit_rejections.get_lock():
+            _rate_limit_rejections.value = 0
+
     # Calculate current bucket states with refill
     buckets = {}
-    for ip, state in _rate_limit_store.items():
-        elapsed = now - state["last_update"]
-        current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
-        buckets[ip] = {
-            "tokens": round(current_tokens, 2),
-            "last_update": state["last_update"]
-        }
-    
+    if include_buckets:
+        for ip, state in _rate_limit_store.items():
+            elapsed = now - state["last_update"]
+            current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+            buckets[ip] = {
+                "tokens": round(current_tokens, 2),
+                "last_update": state["last_update"]
+            }
+
     status = "healthy" if _rate_limit_rejections.value == 0 else "degraded"
 
-    return {
+    result: Dict[str, Any] = {
         "ok": True,
         "uptime_seconds": round(uptime, 2),
         "total_requests": _total_requests.value,
@@ -299,9 +327,12 @@ def metrics() -> Dict[str, Any]:
         "rate_limit_burst": RATE_LIMIT_BURST,
         "rate_limit_refill_rate": RATE_LIMIT_REFILL_RATE,
         "active_buckets_count": len(_rate_limit_store),
-        "rate_limit_buckets": buckets,
         "status": status,
     }
+    if include_buckets:
+        result["rate_limit_buckets"] = buckets
+
+    return result
 
 
 @app.get("/")
