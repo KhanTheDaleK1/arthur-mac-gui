@@ -487,4 +487,28 @@ def test_health_with_screen_check(client: TestClient, monkeypatch: pytest.Monkey
     assert data["screen_error"] == ""
 
 
+def test_rate_limit_ttl_cleanup(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(app_module, "RATE_LIMIT_TTL", 0.1)  # 0.1 second TTL
+
+    app_module._rate_limit_store.clear()
+    
+    # Insert an expired entry
+    old_time = time.time() - 5.0
+    app_module._rate_limit_store["192.168.1.50"] = {"tokens": 30.0, "last_update": old_time}
+    assert "192.168.1.50" in app_module._rate_limit_store
+
+    # Wait to ensure time has passed beyond TTL
+    time.sleep(0.2)
+
+    # Make a request to trigger middleware cleanup
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+
+    # The expired entry should be cleaned up
+    assert "192.168.1.50" not in app_module._rate_limit_store
+
+
+
+
 

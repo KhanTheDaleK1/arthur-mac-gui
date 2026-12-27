@@ -61,7 +61,7 @@ Interactive docs: `http://<host>:8094/docs` · Health: `GET /api/health?check_sc
 |---|---|---|
 | `PORT` | `8094` | Launcher uvicorn port |
 | `HOST` | `0.0.0.0` | Launcher bind address (set `127.0.0.1` for local-only) |
-| `ARTHUR_API_TOKEN` | *(unset)* | If set, all endpoints except `/api/health` require header `X-API-Key: <token>` (401 otherwise) |
+| `ARTHUR_API_TOKEN` | *(unset)* | If set, all endpoints except `/api/health` require header `X-API-TOKEN: <token>` (401 otherwise) |
 | `CLICLICK_PATH` | `/opt/homebrew/bin/cliclick` | Path to cliclick binary |
 | `OMNIROUTE_URL` | `http://127.0.0.1:20128/v1/chat/completions` | Vision LLM endpoint |
 | `OMNIROUTE_KEY` | *(empty)* | Bearer key for the vision endpoint (sent only if set) |
@@ -109,7 +109,7 @@ This runs the full test suite covering API validation, authentication, and servi
 - **403 on input** — a protected app (see `PROTECTED_APPS`) is frontmost;
   switch apps or pass `force: true` deliberately.
 - **423 Locked** — remove the pause flag: `POST /api/resume` or `rm GUI_PAUSED`.
-- **401 Unauthorized** — `ARTHUR_API_TOKEN` is set; send `X-API-Key: <token>`.
+- **401 Unauthorized** — `ARTHUR_API_TOKEN` is set; send `X-API-TOKEN: <token>`.
 
 ## Layout
 

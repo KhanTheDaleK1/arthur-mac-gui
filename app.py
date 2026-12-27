@@ -32,11 +32,15 @@ PROTECTED_APPS = {app.strip().lower() for app in PROTECTED_APPS_ENV.split(",")}
 import multiprocessing
 import time
 
+import threading
+
 API_TOKEN = os.environ.get("ARTHUR_API_TOKEN", "")
 RATE_LIMIT_ENABLED = os.environ.get("ARTHUR_RATE_LIMIT", "1") not in ("0", "false", "no")
 RATE_LIMIT_BURST = int(os.environ.get("ARTHUR_RATE_LIMIT_BURST", "30"))
 RATE_LIMIT_REFILL_RATE = float(os.environ.get("ARTHUR_RATE_LIMIT_REFILL_RATE", "10.0")) # tokens per second
+RATE_LIMIT_TTL = float(os.environ.get("ARTHUR_RATE_LIMIT_TTL", "3600.0")) # 1 hour default TTL
 _rate_limit_store: Dict[str, Dict[str, Any]] = {}
+_rate_limit_lock = threading.Lock()
 
 logger = logging.getLogger("arthur-mac-gui")
 logger.setLevel(logging.WARNING)
@@ -104,20 +108,29 @@ class _RateLimitMiddleware(BaseHTTPMiddleware):
             client_ip = request.client.host if request.client else "unknown"
             now = time.time()
             
-            state = _rate_limit_store.get(client_ip, {"tokens": float(RATE_LIMIT_BURST), "last_update": now})
-            
-            # Refill
-            elapsed = now - state["last_update"]
-            state["tokens"] = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
-            state["last_update"] = now
-            
-            if state["tokens"] < 1.0:
-                with _rate_limit_rejections.get_lock():
-                    _rate_limit_rejections.value += 1
-                return Response(content='{"detail":"Too many requests"}', status_code=429, media_type="application/json")
-            
-            state["tokens"] -= 1.0
-            _rate_limit_store[client_ip] = state
+            with _rate_limit_lock:
+                # Periodic cleanup of expired entries (TTL)
+                expired = [
+                    ip for ip, st in _rate_limit_store.items()
+                    if now - st["last_update"] > RATE_LIMIT_TTL
+                ]
+                for ip in expired:
+                    del _rate_limit_store[ip]
+
+                state = _rate_limit_store.get(client_ip, {"tokens": float(RATE_LIMIT_BURST), "last_update": now})
+                
+                # Refill
+                elapsed = now - state["last_update"]
+                state["tokens"] = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+                state["last_update"] = now
+                
+                if state["tokens"] < 1.0:
+                    with _rate_limit_rejections.get_lock():
+                        _rate_limit_rejections.value += 1
+                    return Response(content='{"detail":"Too many requests"}', status_code=429, media_type="application/json")
+                
+                state["tokens"] -= 1.0
+                _rate_limit_store[client_ip] = state
             
         return await call_next(request)
 
@@ -265,15 +278,16 @@ def system_status() -> Dict[str, Any]:
     now = time.time()
     uptime = now - _start_time
     
-    # Gather active token buckets
+    # Gather active token buckets safely under lock
     buckets = {}
-    for ip, state in _rate_limit_store.items():
-        elapsed = now - state["last_update"]
-        current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
-        buckets[ip] = {
-            "tokens": round(current_tokens, 2),
-            "last_update": state["last_update"]
-        }
+    with _rate_limit_lock:
+        for ip, state in _rate_limit_store.items():
+            elapsed = now - state["last_update"]
+            current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+            buckets[ip] = {
+                "tokens": round(current_tokens, 2),
+                "last_update": state["last_update"]
+            }
 
     # Load average if available
     load_avg = []
@@ -344,16 +358,17 @@ def metrics(
             _total_requests.value = 0
             _rate_limit_rejections.value = 0
 
-    # Calculate current bucket states with refill
+    # Calculate current bucket states with refill safely under lock
     buckets = {}
     if include_buckets:
-        for ip, state in _rate_limit_store.items():
-            elapsed = now - state["last_update"]
-            current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
-            buckets[ip] = {
-                "tokens": round(current_tokens, 2),
-                "last_update": state["last_update"]
-            }
+        with _rate_limit_lock:
+            for ip, state in _rate_limit_store.items():
+                elapsed = now - state["last_update"]
+                current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+                buckets[ip] = {
+                    "tokens": round(current_tokens, 2),
+                    "last_update": state["last_update"]
+                }
 
     status = "healthy" if _rate_limit_rejections.value == 0 else "degraded"
 
@@ -365,6 +380,7 @@ def metrics(
         "rate_limit_enabled": RATE_LIMIT_ENABLED,
         "rate_limit_burst": RATE_LIMIT_BURST,
         "rate_limit_refill_rate": RATE_LIMIT_REFILL_RATE,
+        "rate_limit_ttl": RATE_LIMIT_TTL,
         "active_buckets_count": len(_rate_limit_store),
         "status": status,
     }
