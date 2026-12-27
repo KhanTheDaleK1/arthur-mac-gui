@@ -10,6 +10,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import uuid
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -63,6 +64,15 @@ app = FastAPI(title="A.R.T.H.U.R. macOS GUI Control Service (LAN Only)", version
 _start_time = time.time()
 _total_requests = multiprocessing.Value('i', 0)
 _rate_limit_rejections = multiprocessing.Value('i', 0)
+
+
+class _RequestTracingMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        request_id = str(uuid.uuid4())
+        request.state.request_id = request_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
 
 
 class _JsonLoggingMiddleware(BaseHTTPMiddleware):
@@ -135,6 +145,7 @@ class _RateLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+app.add_middleware(_RequestTracingMiddleware)
 app.add_middleware(_JsonLoggingMiddleware)
 app.add_middleware(_ApiTokenMiddleware)
 app.add_middleware(_RateLimitMiddleware)

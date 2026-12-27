@@ -509,6 +509,18 @@ def test_rate_limit_ttl_cleanup(client: TestClient, monkeypatch: pytest.MonkeyPa
     assert "192.168.1.50" not in app_module._rate_limit_store
 
 
+def test_request_tracing_middleware(client: TestClient) -> None:
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "X-Request-ID" in resp.headers
+    request_id = resp.headers["X-Request-ID"]
+    # Verify it is a valid UUID format
+    import uuid
+    parsed_uuid = uuid.UUID(request_id)
+    assert str(parsed_uuid) == request_id
+
+
+
 
 
 
