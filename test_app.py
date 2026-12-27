@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import time
 from types import SimpleNamespace
 from typing import Callable, Iterator, List
 
@@ -81,6 +82,25 @@ def test_input_click_endpoint(client: TestClient, install_cliclick_ok) -> None:
 
     # Test validation
     assert client.post("/api/click", json={"x": -1, "y": 50}).status_code == 422
+
+
+def test_status_endpoint(client: TestClient) -> None:
+    # Reset state
+    app_module._total_requests.value = 5
+    app_module._rate_limit_rejections.value = 1
+    app_module._rate_limit_store.clear()
+    app_module._rate_limit_store["127.0.0.1"] = {"tokens": 15.0, "last_update": time.time()}
+
+    resp = client.get("/api/status", headers={"X-API-TOKEN": "test"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["service"] == "arthur-mac-gui"
+    assert "uptime_seconds" in data
+    assert data["rate_limit_rejections"] == 1
+    assert "127.0.0.1" in data["active_buckets"]
+    assert "load_average" in data
+    assert "paused" in data
 
 
 def test_health_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -351,11 +371,20 @@ def test_metrics_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert data["ok"] is True
     assert data["total_requests"] >= 4
     assert data["rate_limit_rejections"] >= 1
-    assert "rate_limit_buckets" in data
-    assert isinstance(data["rate_limit_buckets"], dict)
+    assert "rate_limit_buckets" not in data
     assert data["status"] == "degraded"  # rejections occurred during this test
 
-    # Test include_buckets=False
+    # Test include_buckets=True
+    resp_with_buckets = client.get("/api/metrics", params={"include_buckets": True})
+    assert resp_with_buckets.status_code == 200
+    assert "rate_limit_buckets" in resp_with_buckets.json()
+
+    # Test default include_buckets=False
+    resp_default = client.get("/api/metrics")
+    assert resp_default.status_code == 200
+    assert "rate_limit_buckets" not in resp_default.json()
+
+    # Test include_buckets=False explicitly
     resp_no_buckets = client.get("/api/metrics", params={"include_buckets": False})
     assert resp_no_buckets.status_code == 200
     data_no_buckets = resp_no_buckets.json()

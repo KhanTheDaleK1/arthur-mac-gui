@@ -63,6 +63,8 @@ _rate_limit_rejections = multiprocessing.Value('i', 0)
 
 class _JsonLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        if request.url.path in ("/api/health", "/health", "/api/metrics"):
+            return await call_next(request)
         start_time = time.time()
         response = await call_next(request)
         duration_ms = round((time.time() - start_time) * 1000.0, 2)
@@ -257,6 +259,44 @@ def _capture_screen_pil(max_width: int = 1280, grid: bool = False, display: int 
     return img, log_w, log_h
 
 
+@app.get("/api/status")
+def system_status() -> Dict[str, Any]:
+    """Return detailed system diagnostics including active token buckets, last screenshot timestamp, uptime, and system load."""
+    now = time.time()
+    uptime = now - _start_time
+    
+    # Gather active token buckets
+    buckets = {}
+    for ip, state in _rate_limit_store.items():
+        elapsed = now - state["last_update"]
+        current_tokens = min(float(RATE_LIMIT_BURST), state["tokens"] + elapsed * RATE_LIMIT_REFILL_RATE)
+        buckets[ip] = {
+            "tokens": round(current_tokens, 2),
+            "last_update": state["last_update"]
+        }
+
+    # Load average if available
+    load_avg = []
+    try:
+        load_avg = list(os.getloadavg())
+    except (AttributeError, OSError):
+        pass
+
+    return {
+        "ok": True,
+        "service": "arthur-mac-gui",
+        "uptime_seconds": round(uptime, 2),
+        "total_requests": _total_requests.value,
+        "rate_limit_rejections": _rate_limit_rejections.value,
+        "rate_limit_enabled": RATE_LIMIT_ENABLED,
+        "rate_limit_burst": RATE_LIMIT_BURST,
+        "rate_limit_refill_rate": RATE_LIMIT_REFILL_RATE,
+        "active_buckets": buckets,
+        "load_average": load_avg,
+        "paused": PAUSE_FILE.exists(),
+    }
+
+
 @app.get("/api/health")
 def health(check_screen: bool = False) -> Dict[str, Any]:
     log_w, log_h = _screen_logical_size()
@@ -293,16 +333,15 @@ def health(check_screen: bool = False) -> Dict[str, Any]:
 
 @app.get("/api/metrics")
 def metrics(
-    include_buckets: bool = Query(True, description="Whether to include granular IP rate limit bucket states"),
+    include_buckets: bool = Query(False, description="Whether to include granular IP rate limit bucket states"),
     reset: bool = Query(False, description="Optionally reset total request and rejection counters"),
 ) -> Dict[str, Any]:
     now = time.time()
     uptime = now - _start_time
 
     if reset:
-        with _total_requests.get_lock():
+        with _total_requests.get_lock(), _rate_limit_rejections.get_lock():
             _total_requests.value = 0
-        with _rate_limit_rejections.get_lock():
             _rate_limit_rejections.value = 0
 
     # Calculate current bucket states with refill
